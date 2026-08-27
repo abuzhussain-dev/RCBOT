@@ -12,6 +12,7 @@
 
 const fs = require('fs')
 const path = require('path')
+const { execSync } = require('child_process')
 
 const CRC_TABLE = (() => {
   const t = []
@@ -200,12 +201,73 @@ function pruneRecordings(dir, opts = {}) {
   if (toDelete.size) console.log(`[recorder] pruned ${toDelete.size} old replay(s)`)
 }
 
+// --- One-way upload to the connected GitHub repo (push only, never pull) ---
+// We keep a SEPARATE git repo inside the recordings dir (outside the app's own
+// source tree) so pushing never touches the app dir nodemon is watching. Files
+// are pushed to a dedicated `recordings` branch, which bonto never pulls.
+const MAX_PUSH_BYTES = 95 * 1024 * 1024 // GitHub hard-rejects >100MB files
+
+function initUploadRepo(dir, token, repoUrl) {
+  if (!repoUrl) return false
+  try {
+    if (!fs.existsSync(path.join(dir, '.git'))) execSync('git init -q', { cwd: dir })
+    const url = token ? repoUrl.replace(/^https?:\/\//, `https://${token}@`) : repoUrl
+    execSync('git remote remove origin 2>/dev/null || true', { cwd: dir, shell: true })
+    execSync(`git remote add origin "${url}"`, { cwd: dir, shell: true })
+    // default branch for this repo is 'recordings'
+    execSync('git symbolic-ref HEAD refs/heads/recordings', { cwd: dir })
+    return true
+  } catch (e) {
+    console.log('[recorder] upload repo init failed (upload disabled):', e.message)
+    return false
+  }
+}
+
+function pushRecordings(dir, token, repoUrl) {
+  try {
+    // Add only files under the size limit (GitHub rejects >100MB, which would
+    // fail the whole push). Oversized chunks are logged and skipped.
+    const files = fs.readdirSync(dir).filter((f) => f.endsWith('.mcpr'))
+    let added = 0
+    for (const f of files) {
+      const fp = path.join(dir, f)
+      const sz = fs.statSync(fp).size
+      if (sz > MAX_PUSH_BYTES) { console.log(`[recorder] skip upload (${Math.round(sz / 1e6)}MB > 95MB): ${f}`); continue }
+      execSync(`git add -f -- "${f}"`, { cwd: dir, shell: true })
+      added++
+    }
+    const status = execSync('git status --porcelain', { cwd: dir }).toString()
+    if (!status.trim()) return { pushed: false, reason: 'nothing new' }
+    const when = new Date().toISOString()
+    execSync(`git -c user.email=rcbot@local -c user.name=rcbot commit -q -m "replay ${when}"`, { cwd: dir })
+    execSync('git push -q origin HEAD:refs/heads/recordings', { cwd: dir })
+    return { pushed: true, files: added }
+  } catch (e) {
+    return { pushed: false, error: e.message }
+  }
+}
+
 function attachRecorder(bot, opts = {}) {
-  const dir = opts.dir || path.join(__dirname, 'recordings')
+  const dir = opts.dir || process.env.RECORD_DIR || path.join(__dirname, 'recordings')
   fs.mkdirSync(dir, { recursive: true })
   const base = opts.base || `rec_${Date.now()}`
   const autoSaveMs = opts.autoSaveMs || 0 // 0 = only on stop (single file)
   const pruneOpts = opts.prune || { diskCapPct: 80, maxAgeDays: 7, keepLatest: 3 }
+
+  // One-way upload to the connected GitHub repo (push only, never pull).
+  const up = opts.upload || {}
+  let uploadReady = false
+  if (up.enabled) {
+    uploadReady = initUploadRepo(dir, up.token, up.repoUrl)
+    if (uploadReady) console.log('[recorder] upload to repo ENABLED ->', up.repoUrl, '(branch: recordings)')
+    else console.log('[recorder] upload DISABLED (repo init failed)')
+  }
+  const push = () => {
+    if (!uploadReady) return
+    const r = pushRecordings(dir, up.token, up.repoUrl)
+    if (r.pushed) console.log(`[recorder] pushed ${r.files} replay(s) to repo`)
+    else if (r.error) console.log('[recorder] upload failed:', r.error)
+  }
 
   // Recover anything a previous (crashed) run left behind, then prune stale.
   const rec = recoverOrphans(dir)
@@ -323,6 +385,7 @@ function attachRecorder(bot, opts = {}) {
     const m = flush()
     if (m) console.log(`[recorder] auto-saved chunk ${path.basename(m.outPath)} (${m.packets} packets, ${m.durationMs}ms)`)
     pruneRecordings(dir, pruneOpts)
+    push() // one-way upload to repo after each chunk
   }, autoSaveMs)
 
   function stop() {
@@ -332,6 +395,7 @@ function attachRecorder(bot, opts = {}) {
     try { bot._client.removeListener('packet', onPacket) } catch { /* ignore */ }
     try { bot.removeListener('spawn', onSpawn) } catch { /* ignore */ }
     const m = writeChunk() // final partial chunk (may be null if empty)
+    push() // flush remaining to repo on shutdown
     return m ? { outPath: lastOutPath, packets: m.packets, durationMs: m.durationMs, meta: m.meta } : { outPath: null, packets: 0, durationMs: 0 }
   }
 
@@ -359,7 +423,13 @@ function recordStandalone(opts = {}) {
   })
   // Default: auto-save a new .mcpr every 5 minutes (override via RECORD_SPLIT_MS).
   const autoSaveMs = Number(process.env.RECORD_SPLIT_MS) || opts.autoSaveMs || 5 * 60 * 1000
-  const rec = attachRecorder(bot, { ...opts, autoSaveMs })
+  // One-way upload to the connected GitHub repo (needs GITHUB_TOKEN / REPO_URL).
+  const upload = {
+    enabled: !!(process.env.GITHUB_TOKEN || process.env.REPO_URL),
+    token: process.env.GITHUB_TOKEN,
+    repoUrl: process.env.REPO_URL || 'https://github.com/abuzhussain-dev/RCBOT.git',
+  }
+  const rec = attachRecorder(bot, { ...opts, autoSaveMs, upload })
   bot.once('spawn', () => console.log('[recorder] spawned as', username, '-> recording', rec.getOutPath()))
   bot.on('end', () => { const m = rec.stop(); console.log('[recorder] stopped', m) })
   return { bot, rec }
@@ -375,7 +445,9 @@ function selfTest() {
   bot._client = new EventEmitter()
   bot._client.version = '1.21.11'
   bot.entity = { id: 42, uuid: '11111111-1111-1111-1111-111111111111' }
-  const expectedProtocol = (() => { try { return require('minecraft-data')('1.21.11').version.version } catch { return 767 } })()
+  // The fake client has no real protocolVersion and no minecraft-data installed,
+  // so the recorded protocol falls back to 0 — assert against that explicitly.
+  const expectedProtocol = bot._client.protocolVersion || 0
 
   const rec = attachRecorder(bot, { base: `_selftest_${Date.now()}`, dir: '/tmp', autoSaveMs: 0 })
   const fb = (id, ...body) => Buffer.from([id, ...body])

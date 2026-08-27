@@ -36,6 +36,24 @@ npm run record          # or: node record-standalone.js
 | `BOT_VERSION` | MC version to connect as | `1.21.11` |
 | `RECORDER_USERNAME` | Distinct player name for the recorder bot | `BOT_USERNAME` |
 | `RECORD_SPLIT_MS` | Chunk length in ms | `300000` (5 min) |
+| `GITHUB_TOKEN` | GitHub PAT (`repo` scope) — enables upload | _(off)_ |
+| `REPO_URL` | Repo to push replays to | `abuzhussain-dev/RCBOT` |
+| `RECORD_DIR` | Where `.mcpr` chunks are written (keep **outside** the app dir) | `/tmp/rcbot-recordings` |
+
+## Uploading replays to GitHub (one-way)
+
+Set `GITHUB_TOKEN` (a GitHub PAT with `repo` scope) and the recorder will, after
+every chunk, **push** the finished `.mcpr` files to the `recordings` branch of
+`REPO_URL`. It only ever pushes — it never pulls — so the running bot never
+re-downloads its own recordings. The upload uses a separate git repo inside
+`RECORD_DIR`, so the app's own source tree (and the host's hot-reload watcher)
+is never touched.
+
+> The `recordings` branch is for data only. The bot code lives on `main`; bonto
+> pulls `main`, so it will never fetch the recordings back.
+
+Large chunks (>95 MB) are skipped automatically (GitHub rejects >100 MB files)
+and logged.
 
 ## ReplayMod compatibility
 
