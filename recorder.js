@@ -216,6 +216,13 @@ function initUploadRepo(dir, token, repoUrl) {
     execSync(`git remote add origin "${url}"`, { cwd: dir, shell: true })
     // default branch for this repo is 'recordings'
     execSync('git symbolic-ref HEAD refs/heads/recordings', { cwd: dir })
+    // /tmp is wiped on container restart, so re-attach to the remote branch's
+    // history (soft reset only moves the pointer — no files are checked out,
+    // keeping this strictly a one-way push).
+    try {
+      execSync('git fetch -q origin recordings', { cwd: dir })
+      execSync('git reset --soft origin/recordings', { cwd: dir })
+    } catch { /* branch may not exist yet on first ever push */ }
     return true
   } catch (e) {
     console.log('[recorder] upload repo init failed (upload disabled):', e.message)
