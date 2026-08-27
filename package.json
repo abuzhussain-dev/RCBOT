@@ -1,0 +1,17 @@
+{
+  "name": "rcbot-recorder",
+  "version": "1.0.0",
+  "description": "Standalone Mineflayer -> ReplayMod (.mcpr) recorder",
+  "main": "recorder.js",
+  "scripts": {
+    "start": "node record-standalone.js",
+    "record": "node record-standalone.js",
+    "selftest": "node recorder.js --selftest",
+    "check": "node --check"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "mineflayer": "^4.23.0",
+    "minecraft-data": "^3.77.0"
+  }
+}
