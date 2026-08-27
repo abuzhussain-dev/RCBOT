@@ -51,8 +51,11 @@ npm run selftest       # no server needed; verifies the .mcpr writer
 
 ## Notes
 
-- With Microsoft auth the in-game name comes from the Microsoft account, not
-  `RECORDER_USERNAME`. To run RCBOT **concurrently** with BOT you need a
-  **second Microsoft account** (same account can't be online twice).
+- **Cracked / offline servers:** set `BOT_AUTH=offline` and any `BOT_USERNAME`.
+  No account is required. Because offline mode doesn't tie a name to a login,
+  you can run RCBOT **concurrently** with BOT using just a different username
+  (set `RECORDER_USERNAME`).
+- **Microsoft/Mojang servers:** the in-game name comes from the account, not
+  `RECORDER_USERNAME`. To run alongside BOT you'd need a second account.
 - Old replays are pruned automatically (older than 7 days, or when disk usage
   exceeds 80%), always keeping the 3 most recent.
