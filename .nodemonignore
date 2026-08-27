@@ -1,0 +1,5 @@
+recordings/
+*.mcpr
+*.tmcpr
+*.tmp
+node_modules/
